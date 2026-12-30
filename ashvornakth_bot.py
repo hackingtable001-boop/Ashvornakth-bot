@@ -1,16 +1,14 @@
-"""Ashvornakth | chat manager.  pip install "aiogram>=3.7" "aiohttp>=3.9"  →  python ashvornakth_bot.py"""
+"""Ashvornakth | chat manager.  pip install "aiogram>=3.7"  →  python bot.py"""
 import asyncio, html, logging, os, random, re, sqlite3, time
 from collections import defaultdict, deque
 
-from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.filters import CommandStart
 from aiogram.types import (CallbackQuery, ChatPermissions, Message,
                            InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb)
 
-TOKEN = os.environ["BOT_TOKEN"]
-PORT = int(os.getenv("PORT", "10000"))
+TOKEN = os.getenv("BOT_TOKEN") or "ВСТАВЬ_ТОКЕН_СЮДА"
 CHANNELS = ["Ashvornakth_Entrance"]      # можно добавить ещё юзернеймы
 WARN_LIMIT = 3
 
@@ -55,7 +53,7 @@ async def subscribed(bot, uid):
             m = await bot.get_chat_member("@" + ch, uid)
         except Exception as e:
             logging.warning("Не могу проверить @%s: %s (бот там админ?)", ch, e)
-            return False
+            return None                      # проверить не получилось
         if m.status in ("left", "kicked") or (m.status == "restricted" and not m.is_member):
             return False
     return True
@@ -94,7 +92,10 @@ async def start(m: Message, bot: Bot):
 
 @dp.callback_query()
 async def buttons(c: CallbackQuery, bot: Bot):
-    if not await subscribed(bot, c.from_user.id):
+    ok = await subscribed(bot, c.from_user.id)
+    if ok is None:
+        return await c.answer("⚠️ Не могу проверить подписку: добавьте бота админом в канал.", show_alert=True)
+    if not ok:
         return await c.answer("❌ Сначала подпишись на канал!", show_alert=True)
     text = PAGES.get(c.data, "🏠 <b>Главное меню</b>")
     try:
@@ -106,13 +107,14 @@ async def buttons(c: CallbackQuery, bot: Bot):
 # ---------- помощники ----------
 async def is_admin(m, right=None, uid=None):
     if uid is None and m.sender_chat and m.sender_chat.id == m.chat.id:
-        return True
+        return True                                   # анонимный админ
     x = await m.bot.get_chat_member(m.chat.id, uid or m.from_user.id)
     if x.status == "creator":
         return True
     return x.status == "administrator" and (right is None or getattr(x, right, False))
 
 def target(m, args):
+    """Возвращает (id, остаток аргументов)."""
     if args:
         first, rest = args[0], args[1:]
         if first.startswith("@"):
@@ -208,12 +210,8 @@ async def manage(m, cmd, args, tail):
     elif cmd in ("-приветствие", "-правила"): setc(cid, "welcome" if "прив" in cmd else "rules", None)
     elif cmd[1:] in ("антиссылки", "антиспам"):
         setc(cid, "nolinks" if cmd[1:] == "антиссылки" else "noflood", int(cmd[0] == "+"))
-    elif cmd == "+фильтр":
-        if not tail: return await m.reply("Укажи слово после +фильтр.")
-        q("INSERT OR IGNORE INTO words VALUES(?,?)", cid, tail.lower())
-    elif cmd == "-фильтр":
-        if not tail: return await m.reply("Укажи слово после -фильтр.")
-        q("DELETE FROM words WHERE chat=? AND word=?", cid, tail.lower())
+    elif cmd == "+фильтр" and tail: q("INSERT OR IGNORE INTO words VALUES(?,?)", cid, tail.lower())
+    elif cmd == "-фильтр": q("DELETE FROM words WHERE chat=? AND word=?", cid, tail.lower())
     await m.answer("✅ Готово.")
 
 # ---------- инфо и развлечения ----------
@@ -326,8 +324,7 @@ async def on_message(m: Message, bot: Bot):
         if not m.edit_date:
             q("UPDATE users SET msgs=msgs+1 WHERE chat=? AND id=?", cid, uid)
         c, low = cfg(cid), raw.lower()
-        words = [x["word"] for x in q("SELECT word FROM words WHERE chat=?", cid) if x["word"]]
-        bad = bool(raw) and any(w in low for w in words)
+        bad = any(x["word"] in low for x in q("SELECT word FROM words WHERE chat=?", cid))
         links = c["nolinks"] and any(e.type in ("url", "text_link") for e in (m.entities or m.caption_entities or []))
         spam = False
         if c["noflood"] and not m.edit_date:
@@ -359,8 +356,9 @@ async def on_message(m: Message, bot: Bot):
         return
     tail = body[len(cmd):].strip()
     if tail.startswith("@") and body[len(cmd):].startswith("@"):
-        tail = tail.partition(" ")[2]
+        tail = tail.partition(" ")[2]                  # /команда@имябота
     args = tail.split()
+    # чтобы обычные фразы не считались командами
     if args and cmd in COMMON - WITH_ARGS:
         return
     if private:
@@ -376,27 +374,20 @@ async def on_message(m: Message, bot: Bot):
         logging.exception("Ошибка в команде %s", cmd)
         await m.reply("❌ Не получилось. Проверь, что у меня есть права админа.\n" + html.escape(str(e))[:200])
 
-async def start_web_server():
-    app = web.Application()
-    async def health(_req):
-        return web.Response(text="ok")
-    app.router.add_get("/", health)
-    app.router.add_get("/health", health)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
-    await site.start()
-    return runner
-
 async def main():
     logging.basicConfig(level=logging.INFO)
-    runner = await start_web_server()
     bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
-    try:
-        await dp.start_polling(bot, allowed_updates=["message", "edited_message", "callback_query"])
-    finally:
-        await bot.session.close()
-        await runner.cleanup()
+    me = await bot.me()
+    for ch in CHANNELS:
+        try:
+            st = (await bot.get_chat_member("@" + ch, me.id)).status
+            if st == "administrator":
+                print(f"✅ @{ch}: бот админ, подписка проверяется")
+            else:
+                print(f"❌ @{ch}: добавь @{me.username} в администраторы!")
+        except Exception as e:
+            print(f"❌ @{ch}: нет доступа ({e}). Добавь @{me.username} в администраторы!")
+    await dp.start_polling(bot, allowed_updates=["message", "edited_message", "callback_query"])
 
 if __name__ == "__main__":
     asyncio.run(main())
