@@ -9,7 +9,7 @@ from aiogram.filters import CommandStart
 from aiogram.types import (CallbackQuery, ChatPermissions, Message,
                            InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb)
 
-TOKEN = os.environ["9216253323:AAG2rBYpdSs-N8u5UHiOFndmhr_QZuUcTu4"]
+TOKEN = os.environ["BOT_TOKEN"]
 PORT = int(os.getenv("PORT", "10000"))
 CHANNELS = ["Ashvornakth_Entrance"]      # можно добавить ещё юзернеймы
 WARN_LIMIT = 3
